@@ -124,17 +124,19 @@ class PhotoUploadScreen extends StatelessWidget {
               Container(
                 height: 220,
                 width: double.infinity,
-                decoration: BoxDecoration(
+                foregroundDecoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(20),
                   border: Border.all(color: AppTheme.primary, width: 2),
                 ),
-                clipBehavior: Clip.antiAlias,
-                child: provider.userImageFile != null
-                    ? Image.file(provider.userImageFile!, fit: BoxFit.cover)
-                    : CachedNetworkImage(
-                        imageUrl: provider.userImageUrl!,
-                        fit: BoxFit.cover,
-                      ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(20),
+                  child: provider.userImageFile != null
+                      ? Image.file(provider.userImageFile!, fit: BoxFit.cover)
+                      : CachedNetworkImage(
+                          imageUrl: provider.userImageUrl!,
+                          fit: BoxFit.cover,
+                        ),
+                ),
               ),
               const SizedBox(height: 20),
             ],
@@ -262,13 +264,9 @@ class PhotoUploadScreen extends StatelessWidget {
                 foregroundColor: Colors.white,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
               ),
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text('Continue to Focus Area', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                  SizedBox(width: 8),
-                  Icon(Icons.arrow_forward_rounded, size: 18),
-                ],
+              child: const Text(
+                'Continue to Focus Area',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
               ),
             ),
           ),

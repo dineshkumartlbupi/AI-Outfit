@@ -163,21 +163,28 @@ class _ResultScreenState extends State<ResultScreen> {
         children: [
           // Subtitle instruction & AI Toolbar
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Row(
-                  children: [
-                    Icon(Icons.swipe, color: Colors.white54, size: 16),
-                    SizedBox(width: 6),
-                    Text(
-                      'Drag slider to compare',
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
-                  ],
+                const Expanded(
+                  child: Row(
+                    children: [
+                      Icon(Icons.swipe, color: Colors.white54, size: 15),
+                      SizedBox(width: 5),
+                      Expanded(
+                        child: Text(
+                          'Drag slider to compare',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: Colors.white70, fontSize: 11.5),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
+                const SizedBox(width: 8),
                 Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     // AI Enhance Toggle (App 2 Feature)
                     InkWell(

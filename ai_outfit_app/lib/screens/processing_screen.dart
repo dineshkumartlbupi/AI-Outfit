@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../core/theme.dart';
+import '../models/tryon_job.dart';
 import '../state/tryon_provider.dart';
 import 'result_screen.dart';
 
@@ -17,20 +18,26 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<TryOnProvider>();
+    final job = provider.currentJob;
+    final isCompleted = !provider.isGenerating &&
+        job != null &&
+        job.status == JobStatus.completed &&
+        job.resultImageUrl != null &&
+        job.resultImageUrl!.isNotEmpty;
+    final hasFailed = !provider.isGenerating && !isCompleted;
 
-    // Check if generation completed
-    if (!provider.isGenerating && provider.currentJob != null && !_hasNavigated) {
-      if (provider.currentJob!.resultImageUrl != null) {
-        _hasNavigated = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          Navigator.pushReplacement(
-            context,
-            MaterialPageRoute(
-              builder: (context) => const ResultScreen(),
-            ),
-          );
-        });
-      }
+    // Navigate only after AI generation has genuinely completed with a result image
+    if (isCompleted && !_hasNavigated) {
+      _hasNavigated = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (context) => const ResultScreen(),
+          ),
+        );
+      });
     }
 
     return PopScope(
@@ -97,9 +104,9 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
 
               const SizedBox(height: 40),
 
-              const Text(
-                'AI Magic In Progress ✨',
-                style: TextStyle(
+              Text(
+                hasFailed ? 'Generation Failed' : 'AI Magic In Progress ✨',
+                style: const TextStyle(
                   color: Colors.white,
                   fontSize: 22,
                   fontWeight: FontWeight.w800,
@@ -122,27 +129,68 @@ class _ProcessingScreenState extends State<ProcessingScreen> {
 
               const SizedBox(height: 36),
 
-              // Fashion tips carousel card
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: AppTheme.cardDark.withOpacity(0.8),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppTheme.strokeDark),
-                ),
-                child: const Row(
+              if (hasFailed)
+                Row(
                   children: [
-                    Icon(Icons.lightbulb_outline, color: Colors.amber, size: 22),
-                    SizedBox(width: 12),
                     Expanded(
-                      child: Text(
-                        'Did you know? Virtual try-on AI aligns fabric draping, shadow depth, and folds to your exact posture.',
-                        style: TextStyle(color: Colors.white60, fontSize: 12),
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.pop(context),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white70,
+                          side: const BorderSide(color: AppTheme.strokeDark),
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        child: const Text('Go Back'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: ElevatedButton(
+                        onPressed: () {
+                          _hasNavigated = false;
+                          provider.startTryOn();
+                        },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppTheme.primary,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        child: const Text(
+                          'Retry',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
                       ),
                     ),
                   ],
+                )
+              else
+                // Fashion tips carousel card
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: AppTheme.cardDark.withOpacity(0.8),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: AppTheme.strokeDark),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.lightbulb_outline, color: Colors.amber, size: 22),
+                      SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          'Did you know? Virtual try-on AI aligns fabric draping, shadow depth, and folds to your exact posture.',
+                          style: TextStyle(color: Colors.white60, fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
             ],
           ),
         ),

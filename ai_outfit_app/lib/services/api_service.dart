@@ -1,5 +1,7 @@
 import 'dart:convert';
-import 'package:http/http.dart' as http;
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
+import 'package:pretty_dio_logger/pretty_dio_logger.dart';
 import '../core/constants.dart';
 import '../core/mock_data.dart';
 import '../models/category.dart';
@@ -10,12 +12,37 @@ import '../models/styling_options.dart';
 
 class ApiService {
   final String baseUrl = AppConstants.apiBaseUrl;
+  late final Dio _dio;
+
+  ApiService() {
+    _dio = Dio(
+      BaseOptions(
+        baseUrl: baseUrl,
+        connectTimeout: const Duration(seconds: 15),
+        receiveTimeout: const Duration(seconds: 15),
+        headers: {'Content-Type': 'application/json'},
+      ),
+    )..interceptors.add(
+        PrettyDioLogger(
+          requestHeader: true,
+          requestBody: true,
+          responseBody: true,
+          responseHeader: false,
+          error: true,
+          compact: true,
+          maxWidth: 90,
+          enabled: kDebugMode,
+        ),
+      );
+  }
+
+  dynamic _decodeBody(dynamic data) => data is String ? jsonDecode(data) : data;
 
   Future<List<CategoryItem>> getCategories() async {
     try {
-      final res = await http.get(Uri.parse('$baseUrl/categories')).timeout(const Duration(seconds: 4));
+      final res = await _dio.get('/categories');
       if (res.statusCode == 200) {
-        final body = jsonDecode(res.body);
+        final body = _decodeBody(res.data);
         if (body['success'] == true) {
           final list = body['data'] as List;
           return list.map((e) => CategoryItem.fromJson(e)).toList();
@@ -36,11 +63,10 @@ class ApiService {
       if (search != null && search.isNotEmpty) queryParams['search'] = search;
       if (focusArea != null) queryParams['focusArea'] = focusArea.apiValue;
 
-      final uri = Uri.parse('$baseUrl/templates').replace(queryParameters: queryParams);
-      final res = await http.get(uri).timeout(const Duration(seconds: 4));
+      final res = await _dio.get('/templates', queryParameters: queryParams);
 
       if (res.statusCode == 200) {
-        final body = jsonDecode(res.body);
+        final body = _decodeBody(res.data);
         if (body['success'] == true) {
           final list = body['data'] as List;
           return list.map((e) => GarmentTemplate.fromJson(e)).toList();
@@ -68,9 +94,9 @@ class ApiService {
 
   Future<List<SampleModel>> getSampleModels() async {
     try {
-      final res = await http.get(Uri.parse('$baseUrl/sample-models')).timeout(const Duration(seconds: 4));
+      final res = await _dio.get('/sample-models');
       if (res.statusCode == 200) {
-        final body = jsonDecode(res.body);
+        final body = _decodeBody(res.data);
         if (body['success'] == true) {
           final list = body['data'] as List;
           return list.map((e) => SampleModel.fromJson(e)).toList();
@@ -82,9 +108,9 @@ class ApiService {
 
   Future<List<HairstyleOption>> getHairstyles() async {
     try {
-      final res = await http.get(Uri.parse('$baseUrl/hairstyles')).timeout(const Duration(seconds: 4));
+      final res = await _dio.get('/hairstyles');
       if (res.statusCode == 200) {
-        final body = jsonDecode(res.body);
+        final body = _decodeBody(res.data);
         if (body['success'] == true) {
           final list = body['data'] as List;
           return list.map((e) => HairstyleOption.fromJson(e)).toList();
@@ -96,9 +122,9 @@ class ApiService {
 
   Future<List<BeardOption>> getBeards() async {
     try {
-      final res = await http.get(Uri.parse('$baseUrl/beards')).timeout(const Duration(seconds: 4));
+      final res = await _dio.get('/beards');
       if (res.statusCode == 200) {
-        final body = jsonDecode(res.body);
+        final body = _decodeBody(res.data);
         if (body['success'] == true) {
           final list = body['data'] as List;
           return list.map((e) => BeardOption.fromJson(e)).toList();
@@ -110,9 +136,9 @@ class ApiService {
 
   Future<List<BackgroundOption>> getBackgrounds() async {
     try {
-      final res = await http.get(Uri.parse('$baseUrl/backgrounds')).timeout(const Duration(seconds: 4));
+      final res = await _dio.get('/backgrounds');
       if (res.statusCode == 200) {
-        final body = jsonDecode(res.body);
+        final body = _decodeBody(res.data);
         if (body['success'] == true) {
           final list = body['data'] as List;
           return list.map((e) => BackgroundOption.fromJson(e)).toList();
@@ -124,13 +150,19 @@ class ApiService {
 
   Future<String?> uploadImage(dynamic file) async {
     try {
-      final uri = Uri.parse('$baseUrl/upload');
-      final request = http.MultipartRequest('POST', uri);
-      request.files.add(await http.MultipartFile.fromPath('photo', file.path));
-      final streamedResponse = await request.send().timeout(const Duration(seconds: 15));
-      final res = await http.Response.fromStream(streamedResponse);
+      final formData = FormData.fromMap({
+        'photo': await MultipartFile.fromFile(file.path),
+      });
+      final res = await _dio.post(
+        '/upload',
+        data: formData,
+        options: Options(
+          sendTimeout: const Duration(seconds: 30),
+          receiveTimeout: const Duration(seconds: 30),
+        ),
+      );
       if (res.statusCode == 200) {
-        final body = jsonDecode(res.body);
+        final body = _decodeBody(res.data);
         if (body['success'] == true && body['imageUrl'] != null) {
           return body['imageUrl'] as String;
         }
@@ -157,10 +189,9 @@ class ApiService {
     bool? enhanceHD,
   }) async {
     try {
-      final res = await http.post(
-        Uri.parse('$baseUrl/tryon'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
+      final res = await _dio.post(
+        '/tryon',
+        data: {
           'userImageUrl': userImageUrl,
           'mode': mode,
           'garmentId': garmentId,
@@ -171,11 +202,12 @@ class ApiService {
           'beardId': beardId,
           'backgroundId': backgroundId,
           'enhanceHD': enhanceHD,
-        }),
-      ).timeout(const Duration(seconds: 8));
+        },
+        options: Options(receiveTimeout: const Duration(seconds: 20)),
+      );
 
       if (res.statusCode == 200) {
-        final body = jsonDecode(res.body);
+        final body = _decodeBody(res.data);
         if (body['success'] == true) {
           return TryOnJob.fromJson(body['data']);
         }
@@ -198,9 +230,12 @@ class ApiService {
 
   Future<TryOnJob?> getJobStatus(String jobId) async {
     try {
-      final res = await http.get(Uri.parse('$baseUrl/tryon/status/$jobId')).timeout(const Duration(seconds: 4));
+      final res = await _dio.get(
+        '/tryon/status/$jobId',
+        options: Options(receiveTimeout: const Duration(seconds: 15)),
+      );
       if (res.statusCode == 200) {
-        final body = jsonDecode(res.body);
+        final body = _decodeBody(res.data);
         if (body['success'] == true) {
           return TryOnJob.fromJson(body['data']);
         }
@@ -211,11 +246,7 @@ class ApiService {
 
   Future<bool> enhancePhoto(String jobId) async {
     try {
-      final res = await http.post(
-        Uri.parse('$baseUrl/enhance'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'jobId': jobId}),
-      ).timeout(const Duration(seconds: 4));
+      final res = await _dio.post('/enhance', data: {'jobId': jobId});
       return res.statusCode == 200;
     } catch (_) {
       return true;
@@ -224,11 +255,10 @@ class ApiService {
 
   Future<bool> changeBackground(String jobId, String backgroundId) async {
     try {
-      final res = await http.post(
-        Uri.parse('$baseUrl/change-background'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'jobId': jobId, 'backgroundId': backgroundId}),
-      ).timeout(const Duration(seconds: 4));
+      final res = await _dio.post(
+        '/change-background',
+        data: {'jobId': jobId, 'backgroundId': backgroundId},
+      );
       return res.statusCode == 200;
     } catch (_) {
       return true;
@@ -243,17 +273,17 @@ class ApiService {
     required String category,
   }) async {
     try {
-      final res = await http.post(
-        Uri.parse('$baseUrl/wardrobe/save'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
+      final res = await _dio.post(
+        '/wardrobe/save',
+        data: {
           'jobId': jobId,
           'originalImageUrl': originalImageUrl,
           'resultImageUrl': resultImageUrl,
           'garmentName': garmentName,
           'category': category,
-        }),
-      ).timeout(const Duration(seconds: 5));
+        },
+        options: Options(receiveTimeout: const Duration(seconds: 5)),
+      );
 
       return res.statusCode == 200;
     } catch (_) {
@@ -263,9 +293,9 @@ class ApiService {
 
   Future<List<WardrobeItem>> getWardrobe() async {
     try {
-      final res = await http.get(Uri.parse('$baseUrl/wardrobe')).timeout(const Duration(seconds: 4));
+      final res = await _dio.get('/wardrobe');
       if (res.statusCode == 200) {
-        final body = jsonDecode(res.body);
+        final body = _decodeBody(res.data);
         if (body['success'] == true) {
           final list = body['data'] as List;
           return list.map((e) => WardrobeItem.fromJson(e)).toList();

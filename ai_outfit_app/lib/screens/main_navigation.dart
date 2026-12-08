@@ -68,23 +68,32 @@ class _MainNavigationState extends State<MainNavigation> {
           ],
         ),
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () {
-          Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (context) => const PhotoUploadScreen(),
+      floatingActionButton: SizedBox(
+        height: 42,
+        child: FloatingActionButton.extended(
+          onPressed: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (context) => const PhotoUploadScreen(),
+              ),
+            );
+          },
+          backgroundColor: AppTheme.primary,
+          extendedPadding: const EdgeInsets.symmetric(horizontal: 14),
+          extendedIconLabelSpacing: 6,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(21),
+          ),
+          icon: const Icon(Icons.auto_awesome, color: Colors.white, size: 16),
+          label: const Text(
+            'Try On AI',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 12.5,
+              fontWeight: FontWeight.bold,
+              letterSpacing: 0.3,
             ),
-          );
-        },
-        backgroundColor: AppTheme.primary,
-        icon: const Icon(Icons.auto_awesome, color: Colors.white, size: 20),
-        label: const Text(
-          'Try On AI',
-          style: TextStyle(
-            color: Colors.white,
-            fontWeight: FontWeight.bold,
-            letterSpacing: 0.5,
           ),
         ),
       ),

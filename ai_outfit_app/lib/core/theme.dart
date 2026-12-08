@@ -88,6 +88,14 @@ class AppTheme {
         backgroundColor: cardDark,
         selectedItemColor: primary,
         unselectedItemColor: Colors.white38,
+        selectedLabelStyle: TextStyle(
+          fontWeight: FontWeight.bold,
+          fontSize: 12,
+        ),
+        unselectedLabelStyle: TextStyle(
+          fontWeight: FontWeight.normal,
+          fontSize: 12,
+        ),
         type: BottomNavigationBarType.fixed,
         elevation: 10,
       ),

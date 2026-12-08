@@ -238,6 +238,7 @@ class TryOnProvider extends ChangeNotifier {
       }
     }
 
+    _currentJob = null;
     _isGenerating = true;
     _progress = 8;
     _statusMessage = 'Preparing and uploading your photo...';
@@ -280,31 +281,39 @@ class TryOnProvider extends ChangeNotifier {
         enhanceHD: _isHDEnhanced,
       );
 
+      if (job.id.startsWith('local-')) {
+        _isGenerating = false;
+        _statusMessage = 'Could not connect to AI server. Please check your internet and try again.';
+        notifyListeners();
+        return false;
+      }
+
       _currentJob = job;
-      _progress = 35;
-      _statusMessage = _activeMode == 'hair_style'
-          ? 'Mapping scalp contours & hair geometry...'
-          : _activeMode == 'beard_style'
-              ? 'Analyzing jawline & facial hair boundaries...'
-              : 'Detecting body contours & silhouette...';
+      _progress = job.progress > 0 ? job.progress : 25;
+      _statusMessage = job.message ??
+          (_activeMode == 'hair_style'
+              ? 'Mapping scalp contours & hair geometry...'
+              : _activeMode == 'beard_style'
+                  ? 'Analyzing jawline & facial hair boundaries...'
+                  : 'Detecting body contours & silhouette...');
       notifyListeners();
 
       int attempts = 0;
-      bool completed = false;
+      const int maxAttempts = 90; // Up to 3 minutes (90 * 2s)
 
-      while (!completed && attempts < 50) {
-        await Future.delayed(const Duration(milliseconds: 1500));
+      while (attempts < maxAttempts) {
+        await Future.delayed(const Duration(seconds: 2));
         attempts++;
 
         final updatedJob = await _apiService.getJobStatus(job.id);
         if (updatedJob != null) {
           _currentJob = updatedJob;
-          _progress = updatedJob.progress;
-          _statusMessage = updatedJob.message ?? 'Styling in progress...';
-          notifyListeners();
+          _progress = updatedJob.progress.clamp(0, 99);
+          _statusMessage = updatedJob.message ?? 'AI generation in progress...';
 
-          if (updatedJob.status == JobStatus.completed) {
-            completed = true;
+          if (updatedJob.status == JobStatus.completed &&
+              updatedJob.resultImageUrl != null &&
+              updatedJob.resultImageUrl!.isNotEmpty) {
             _isGenerating = false;
             _progress = 100;
             _credits = (_credits > 0) ? _credits - 1 : 0;
@@ -312,57 +321,23 @@ class TryOnProvider extends ChangeNotifier {
             return true;
           } else if (updatedJob.status == JobStatus.failed) {
             _isGenerating = false;
+            _statusMessage = updatedJob.message ?? 'AI generation failed. Please try again.';
             notifyListeners();
             return false;
           }
-        } else {
-          _progress = (_progress + 18).clamp(0, 95);
-          if (_progress > 40 && _progress < 70) {
-            _statusMessage = 'Warping style elements & adjusting lighting...';
-          } else if (_progress >= 70) {
-            _statusMessage = 'Synthesizing natural textures and high-definition details...';
-          }
+
           notifyListeners();
-
-          if (attempts >= 4) {
-            completed = true;
-            String resultUrl = userImg;
-            if (_activeMode == 'outfit') {
-              resultUrl = _selectedGarment?.imageUrl ?? userImg;
-            } else if (_activeMode == 'custom_garment') {
-              resultUrl = _customGarmentUrl ?? userImg;
-            } else if (_activeMode == 'hair_style') {
-              resultUrl = _selectedHairstyle?.previewUrl ?? userImg;
-            } else if (_activeMode == 'beard_style') {
-              resultUrl = _selectedBeard?.previewUrl ?? userImg;
-            }
-
-            _currentJob = TryOnJob(
-              id: job.id,
-              status: JobStatus.completed,
-              userImageUrl: userImg,
-              garmentId: _selectedGarment?.id,
-              garmentImageUrl: resultUrl,
-              focusArea: _focusArea,
-              beforeImageUrl: userImg,
-              resultImageUrl: resultUrl,
-              progress: 100,
-              message: 'Transformation complete!',
-              createdAt: DateTime.now().toIso8601String(),
-              completedAt: DateTime.now().toIso8601String(),
-            );
-            _progress = 100;
-            _isGenerating = false;
-            _credits = (_credits > 0) ? _credits - 1 : 0;
-            notifyListeners();
-            return true;
-          }
+        } else {
+          // Transient timeout/network hiccup while backend is still generating — keep waiting.
+          _statusMessage = 'AI is still generating your look, please wait...';
+          notifyListeners();
         }
       }
 
       _isGenerating = false;
+      _statusMessage = 'Generation timed out while waiting for AI. Please try again.';
       notifyListeners();
-      return _currentJob?.status == JobStatus.completed;
+      return false;
     } catch (e) {
       _isGenerating = false;
       _statusMessage = 'Generation error: $e';
