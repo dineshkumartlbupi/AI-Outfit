@@ -196,6 +196,7 @@ class VTONService {
     const replicateKey = process.env.REPLICATE_API_TOKEN;
     const falKey = process.env.FAL_KEY;
     const fashnKey = process.env.FASHN_API_KEY;
+    const errors: string[] = [];
 
     if (job.mode === 'outfit' || job.mode === 'custom_garment') {
       // 1. Replicate IDM-VTON (if active with credits)
@@ -205,7 +206,9 @@ class VTONService {
           await this.runReplicateVTON(job, job.userImageUrl, targetImageUrl, job.focusArea);
           return;
         } catch (err: any) {
-          console.warn(`[AI Engine Notice] Replicate credit check/call note (${err.message}). Trying IDM-VTON Neural Diffusion...`);
+          const detail = err?.response?.data ? JSON.stringify(err.response.data) : err.message;
+          console.warn(`[AI Engine Notice] Replicate failed (${detail}). Trying next engine...`);
+          errors.push(`Replicate: ${detail}`);
         }
       }
 
@@ -216,21 +219,44 @@ class VTONService {
           await this.runFalVTON(job, job.userImageUrl, targetImageUrl, job.focusArea);
           return;
         } catch (err: any) {
-          console.warn(`[AI Engine Notice] Fal.ai note (${err.message}). Trying IDM-VTON Neural Diffusion...`);
+          const detail = err?.response?.data ? JSON.stringify(err.response.data) : err.message;
+          console.warn(`[AI Engine Notice] Fal.ai failed (${detail}). Trying next engine...`);
+          errors.push(`Fal.ai: ${detail}`);
         }
       }
 
-      // 3. Free High-Precision GPU Neural IDM-VTON Pipeline
+      // 3. FASHN.ai VTON (if active with credits)
+      if (fashnKey) {
+        try {
+          console.log(`[AI Engine] Attempting FASHN.ai VTON for job ${job.id}...`);
+          await this.runFashnVTON(job, job.userImageUrl, targetImageUrl, job.focusArea);
+          return;
+        } catch (err: any) {
+          const detail = err?.response?.data ? JSON.stringify(err.response.data) : err.message;
+          console.warn(`[AI Engine Notice] FASHN.ai failed (${detail}). Trying next engine...`);
+          errors.push(`FASHN.ai: ${detail}`);
+        }
+      }
+
+      // 4. Free High-Precision GPU Neural IDM-VTON Pipeline (Gradio / HF Spaces)
       try {
         console.log(`[AI Engine] Dispatching to IDM-VTON Neural Diffusion Pipeline for job ${job.id}...`);
         await this.runGradioVTON(job, job.userImageUrl, targetImageUrl, styleName);
         return;
       } catch (err: any) {
-        console.warn(`[AI Engine Notice] Neural diffusion pipeline notice (${err.message}). Engaging Smart Synthesizer fallback.`);
+        console.warn(`[AI Engine Notice] Neural diffusion pipeline failed (${err.message}).`);
+        errors.push(`Gradio: ${err.message}`);
       }
+
+      // Do not fake success with a cropped/stitched image when all AI engines fail
+      console.error(`[AI Engine Failed] All VTON engines failed for job ${job.id}:`, errors.join(' | '));
+      job.status = 'FAILED';
+      job.progress = 0;
+      job.message = 'AI try-on service is temporarily unavailable or out of quota. Please try again later.';
+      return;
     }
 
-    // 4. Smart Synthesizer for hair/beard styling or offline fallback
+    // 5. Smart Synthesizer for hair/beard styling
     await this.runSmartCompositeVTON(job, targetImageUrl, styleName);
   }
 
@@ -266,7 +292,7 @@ class VTONService {
 
     try {
       await new Promise<void>((resolve, reject) => {
-        const pythonCmd = 'python3';
+        const pythonCmd = process.platform === 'win32' ? 'python' : 'python3';
         const args = [
           scriptPath,
           '--human', userImage,
@@ -276,7 +302,7 @@ class VTONService {
           '--steps', '25',
         ];
 
-        execFile(pythonCmd, args, { timeout: 120000 }, (error, stdout, stderr) => {
+        execFile(pythonCmd, args, { timeout: 180000 }, async (error, _stdout, stderr) => {
           if (progressTimer) clearInterval(progressTimer);
 
           if (error) {
@@ -286,17 +312,19 @@ class VTONService {
             const hostUrl = process.env.PUBLIC_BACKEND_URL || 'http://192.168.1.12:3000';
             let finalUrl = `${hostUrl}/uploads/${resultFileName}`;
 
-            cloudinaryService
-              .uploadLocalFile(resultFilePath, 'tryon_results', `tryon_${job.id}`)
-              .then((cdnUrl) => {
-                if (cdnUrl) {
-                  job.resultImageUrl = cdnUrl;
-                  console.log(`[Cloudinary] Job ${job.id} result CDN: ${cdnUrl}`);
-                }
-              })
-              .catch((cErr) => {
-                console.warn('[Cloudinary Warning] Result upload failed:', cErr?.message);
-              });
+            try {
+              const cdnUrl = await cloudinaryService.uploadLocalFile(
+                resultFilePath,
+                'tryon_results',
+                `tryon_${job.id}`
+              );
+              if (cdnUrl) {
+                finalUrl = cdnUrl;
+                console.log(`[Cloudinary] Job ${job.id} result CDN: ${cdnUrl}`);
+              }
+            } catch (cErr: any) {
+              console.warn('[Cloudinary Warning] Result upload failed:', cErr?.message);
+            }
 
             job.resultImageUrl = finalUrl;
             job.status = 'COMPLETED';
@@ -362,13 +390,17 @@ class VTONService {
 
     const predictionId = response.data.id;
     let finished = false;
+    let pollCount = 0;
+    const maxPolls = 60;
 
-    while (!finished) {
+    while (!finished && pollCount < maxPolls) {
       await new Promise((res) => setTimeout(res, 2500));
+      pollCount++;
       const pollRes = await axios.get(`https://api.replicate.com/v1/predictions/${predictionId}`, {
         headers: {
           Authorization: `Token ${process.env.REPLICATE_API_TOKEN}`,
         },
+        timeout: 15000,
       });
 
       const data = pollRes.data;
@@ -382,8 +414,12 @@ class VTONService {
       } else if (data.status === 'failed' || data.status === 'canceled') {
         throw new Error(data.error || 'Replicate try-on failed');
       } else {
-        job.progress = Math.min(95, job.progress + 15);
+        job.progress = Math.min(95, job.progress + 10);
       }
+    }
+
+    if (!finished) {
+      throw new Error('Replicate try-on timed out');
     }
   }
 
@@ -453,11 +489,14 @@ class VTONService {
       full_body: 'one-pieces',
     };
 
+    const resolvedUser = await this.resolveImageForCloud(userImage);
+    const resolvedGarment = await this.resolveImageForCloud(garmentImage);
+
     const res = await axios.post(
       'https://api.fashn.ai/v1/run',
       {
-        model_image: userImage,
-        garment_image: garmentImage,
+        model_image: resolvedUser,
+        garment_image: resolvedGarment,
         category: categoryMap[focusArea] || 'one-pieces',
       },
       {
@@ -465,18 +504,23 @@ class VTONService {
           Authorization: `Bearer ${process.env.FASHN_API_KEY}`,
           'Content-Type': 'application/json',
         },
+        timeout: 25000,
       }
     );
 
     const id = res.data.id;
     let finished = false;
+    let pollCount = 0;
+    const maxPolls = 60;
 
-    while (!finished) {
+    while (!finished && pollCount < maxPolls) {
       await new Promise((res) => setTimeout(res, 2500));
+      pollCount++;
       const pollRes = await axios.get(`https://api.fashn.ai/v1/status/${id}`, {
         headers: {
           Authorization: `Bearer ${process.env.FASHN_API_KEY}`,
         },
+        timeout: 15000,
       });
 
       const data = pollRes.data;
@@ -490,8 +534,12 @@ class VTONService {
       } else if (data.status === 'failed') {
         throw new Error(data.error || 'FASHN virtual try-on failed');
       } else {
-        job.progress = Math.min(90, job.progress + 20);
+        job.progress = Math.min(90, job.progress + 15);
       }
+    }
+
+    if (!finished) {
+      throw new Error('FASHN virtual try-on timed out');
     }
   }
 

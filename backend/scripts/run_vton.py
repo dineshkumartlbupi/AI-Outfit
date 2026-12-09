@@ -1,11 +1,24 @@
 import sys
 import os
+import re
+import base64
+import inspect
 import argparse
 import urllib.request
 import shutil
 from gradio_client import Client, handle_file
 
+
 def download_or_resolve(source_path_or_url, temp_dest):
+    # Handle base64 Data URIs directly
+    if source_path_or_url.startswith("data:image"):
+        match = re.match(r"^data:image/[^;]+;base64,(.+)$", source_path_or_url, re.DOTALL)
+        if not match:
+            raise ValueError("Invalid base64 image data URI")
+        with open(temp_dest, "wb") as f:
+            f.write(base64.b64decode(match.group(1)))
+        return temp_dest
+
     # Check if it refers to a local file in backend/uploads
     uploads_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../uploads")
     if "/uploads/" in source_path_or_url:
@@ -18,10 +31,29 @@ def download_or_resolve(source_path_or_url, temp_dest):
         return source_path_or_url
 
     if source_path_or_url.startswith("http://") or source_path_or_url.startswith("https://"):
-        urllib.request.urlretrieve(source_path_or_url, temp_dest)
+        req = urllib.request.Request(
+            source_path_or_url,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; AI-Outfit-VTON/1.0)"},
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp, open(temp_dest, "wb") as out:
+            shutil.copyfileobj(resp, out)
         return temp_dest
-    else:
-        raise ValueError(f"Image source not found: {source_path_or_url}")
+
+    raise ValueError(f"Image source not found: {source_path_or_url}")
+
+
+def create_gradio_client(space_id):
+    hf_token = os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACE_TOKEN") or None
+    if not hf_token:
+        return Client(space_id)
+
+    params = inspect.signature(Client.__init__).parameters
+    if "token" in params:
+        return Client(space_id, token=hf_token)
+    if "hf_token" in params:
+        return Client(space_id, hf_token=hf_token)
+    return Client(space_id)
+
 
 def main():
     parser = argparse.ArgumentParser(description="Run IDM-VTON Diffusion via Gradio")
@@ -42,7 +74,7 @@ def main():
         h_file = download_or_resolve(args.human, human_local)
         g_file = download_or_resolve(args.garment, garm_local)
 
-        client = Client("yisol/IDM-VTON")
+        client = create_gradio_client("yisol/IDM-VTON")
         result = client.predict(
             dict={"background": handle_file(h_file), "layers": [], "composite": None},
             garm_img=handle_file(g_file),
