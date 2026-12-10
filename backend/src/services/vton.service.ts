@@ -11,6 +11,9 @@ import { execFile } from 'child_process';
 class VTONService {
   private jobs: Map<string, TryOnJob> = new Map();
   private uploadDir = path.join(__dirname, '../../uploads');
+  // Render's free instance has limited CPU/RAM. Serialize generations so
+  // concurrent diffusion processes do not fail intermittently.
+  private processingQueue: Promise<void> = Promise.resolve();
 
   constructor() {
     if (!fs.existsSync(this.uploadDir)) {
@@ -123,7 +126,16 @@ class VTONService {
 
     this.jobs.set(jobId, job);
 
-    this.processJob(job, resolvedGarmentUrl, styleName);
+    this.processingQueue = this.processingQueue
+      .catch(() => undefined)
+      .then(() => this.processJob(job, resolvedGarmentUrl, styleName))
+      .catch((error: any) => {
+        // Last-resort guard: a job must never remain stuck in PROCESSING.
+        console.error(`[AI Engine] Unhandled job error ${job.id}:`, error?.message || error);
+        job.status = 'FAILED';
+        job.progress = 0;
+        job.message = 'AI try-on is temporarily unavailable. Please try again in a moment.';
+      });
 
     return job;
   }
@@ -160,7 +172,7 @@ class VTONService {
             .jpeg({ quality: 96 })
             .toFile(enhancedPath);
 
-          const hostUrl = process.env.PUBLIC_BACKEND_URL || 'http://192.168.1.12:3000';
+          const hostUrl = this.publicBackendUrl();
           let finalUrl = `${hostUrl}/uploads/${enhancedFileName}`;
           try {
             const cdnUrl = await cloudinaryService.uploadLocalFile(enhancedPath, 'hd_results', `hd_${path.basename(enhancedFileName, '.jpg')}`);
@@ -193,59 +205,56 @@ class VTONService {
   private async processJob(job: TryOnJob, targetImageUrl: string, styleName: string): Promise<void> {
     job.status = 'PROCESSING';
 
-    const replicateKey = process.env.REPLICATE_API_TOKEN;
-    const falKey = process.env.FAL_KEY;
-    const fashnKey = process.env.FASHN_API_KEY;
+    const replicateKey = this.hasUsableSecret(process.env.REPLICATE_API_TOKEN);
+    const falKey = this.hasUsableSecret(process.env.FAL_KEY);
+    const fashnKey = this.hasUsableSecret(process.env.FASHN_API_KEY);
     const errors: string[] = [];
 
     if (job.mode === 'outfit' || job.mode === 'custom_garment') {
-      // 1. Replicate IDM-VTON (if active with credits)
       if (replicateKey) {
         try {
           console.log(`[AI Engine] Attempting Replicate IDM-VTON for job ${job.id}...`);
           await this.runReplicateVTON(job, job.userImageUrl, targetImageUrl, job.focusArea);
           return;
         } catch (err: any) {
-          const detail = err?.response?.data ? JSON.stringify(err.response.data) : err.message;
-          console.warn(`[AI Engine Notice] Replicate failed (${detail}). Trying next engine...`);
+          const detail = this.errorMessage(err);
+          console.warn(`[AI Engine Notice] Replicate unavailable (${detail}). Trying next engine.`);
           errors.push(`Replicate: ${detail}`);
         }
       }
 
-      // 2. Fal.ai VTON (if active with credits)
       if (falKey) {
         try {
           console.log(`[AI Engine] Attempting Fal.ai VTON for job ${job.id}...`);
           await this.runFalVTON(job, job.userImageUrl, targetImageUrl, job.focusArea);
           return;
         } catch (err: any) {
-          const detail = err?.response?.data ? JSON.stringify(err.response.data) : err.message;
-          console.warn(`[AI Engine Notice] Fal.ai failed (${detail}). Trying next engine...`);
+          const detail = this.errorMessage(err);
+          console.warn(`[AI Engine Notice] Fal.ai unavailable (${detail}). Trying next engine.`);
           errors.push(`Fal.ai: ${detail}`);
         }
       }
 
-      // 3. FASHN.ai VTON (if active with credits)
       if (fashnKey) {
         try {
-          console.log(`[AI Engine] Attempting FASHN.ai VTON for job ${job.id}...`);
+          console.log(`[AI Engine] Attempting FASHN VTON for job ${job.id}...`);
           await this.runFashnVTON(job, job.userImageUrl, targetImageUrl, job.focusArea);
           return;
         } catch (err: any) {
-          const detail = err?.response?.data ? JSON.stringify(err.response.data) : err.message;
-          console.warn(`[AI Engine Notice] FASHN.ai failed (${detail}). Trying next engine...`);
-          errors.push(`FASHN.ai: ${detail}`);
+          const detail = this.errorMessage(err);
+          console.warn(`[AI Engine Notice] FASHN unavailable (${detail}). Trying next engine.`);
+          errors.push(`FASHN: ${detail}`);
         }
       }
 
-      // 4. Free High-Precision GPU Neural IDM-VTON Pipeline (Gradio / HF Spaces)
       try {
-        console.log(`[AI Engine] Dispatching to IDM-VTON Neural Diffusion Pipeline for job ${job.id}...`);
+        console.log(`[AI Engine] Dispatching to IDM-VTON Gradio for job ${job.id}...`);
         await this.runGradioVTON(job, job.userImageUrl, targetImageUrl, styleName);
         return;
       } catch (err: any) {
-        console.warn(`[AI Engine Notice] Neural diffusion pipeline failed (${err.message}).`);
-        errors.push(`Gradio: ${err.message}`);
+        const detail = this.errorMessage(err);
+        console.warn(`[AI Engine Notice] Gradio unavailable (${detail}).`);
+        errors.push(`Gradio: ${detail}`);
       }
 
       // Do not fake success with a cropped/stitched image when all AI engines fail
@@ -256,8 +265,27 @@ class VTONService {
       return;
     }
 
-    // 5. Smart Synthesizer for hair/beard styling
+    // Smart Synthesizer for hair/beard styling
     await this.runSmartCompositeVTON(job, targetImageUrl, styleName);
+  }
+
+  private hasUsableSecret(value?: string): boolean {
+    if (!value) return false;
+    const normalized = value.trim().toLowerCase();
+    return normalized.length > 12 && !normalized.startsWith('your_') && !normalized.includes('your_');
+  }
+
+  private errorMessage(error: any): string {
+    const responseData = error?.response?.data;
+    if (typeof responseData === 'string' && responseData.trim()) return responseData.slice(0, 300);
+    if (responseData?.error) return String(responseData.error).slice(0, 300);
+    return String(error?.message || error || 'unknown error').slice(0, 300);
+  }
+
+  private publicBackendUrl(): string {
+    // PUBLIC_BACKEND_URL is required in production; keep the existing LAN
+    // default for local Android testing when the backend runs on a developer PC.
+    return (process.env.PUBLIC_BACKEND_URL || 'http://192.168.1.12:3000').replace(/\/$/, '');
   }
 
   /**
@@ -292,7 +320,7 @@ class VTONService {
 
     try {
       await new Promise<void>((resolve, reject) => {
-        const pythonCmd = process.platform === 'win32' ? 'python' : 'python3';
+        const pythonCmd = process.env.PYTHON_BIN || (process.platform === 'win32' ? 'python' : 'python3');
         const args = [
           scriptPath,
           '--human', userImage,
@@ -309,10 +337,13 @@ class VTONService {
             return reject(new Error(stderr || error.message));
           }
           if (fs.existsSync(resultFilePath)) {
-            const hostUrl = process.env.PUBLIC_BACKEND_URL || 'http://192.168.1.12:3000';
+            const hostUrl = this.publicBackendUrl();
             let finalUrl = `${hostUrl}/uploads/${resultFileName}`;
 
             try {
+              // Wait for the CDN upload before reporting COMPLETED. Otherwise
+              // the app can receive a temporary/local URL and fail to load
+              // the result while the upload is still in flight.
               const cdnUrl = await cloudinaryService.uploadLocalFile(
                 resultFilePath,
                 'tryon_results',
@@ -389,13 +420,9 @@ class VTONService {
     );
 
     const predictionId = response.data.id;
-    let finished = false;
-    let pollCount = 0;
-    const maxPolls = 60;
-
-    while (!finished && pollCount < maxPolls) {
+    // Never wait forever on a provider queue.
+    for (let attempt = 0; attempt < 72; attempt++) {
       await new Promise((res) => setTimeout(res, 2500));
-      pollCount++;
       const pollRes = await axios.get(`https://api.replicate.com/v1/predictions/${predictionId}`, {
         headers: {
           Authorization: `Token ${process.env.REPLICATE_API_TOKEN}`,
@@ -405,10 +432,11 @@ class VTONService {
 
       const data = pollRes.data;
       if (data.status === 'succeeded') {
-        finished = true;
+        const resultImageUrl = Array.isArray(data.output) ? data.output[0] : data.output;
+        if (!resultImageUrl) throw new Error('Replicate returned no output image');
         job.status = 'COMPLETED';
         job.progress = 100;
-        job.resultImageUrl = Array.isArray(data.output) ? data.output[0] : data.output;
+        job.resultImageUrl = resultImageUrl;
         job.message = 'IDM-VTON try-on completed successfully!';
         job.completedAt = new Date().toISOString();
       } else if (data.status === 'failed' || data.status === 'canceled') {
@@ -416,11 +444,11 @@ class VTONService {
       } else {
         job.progress = Math.min(95, job.progress + 10);
       }
+
+      if (job.status === 'COMPLETED') return;
     }
 
-    if (!finished) {
-      throw new Error('Replicate try-on timed out');
-    }
+    throw new Error('Replicate try-on timed out while waiting for the result');
   }
 
   /**
@@ -450,6 +478,9 @@ class VTONService {
         model_image: resolvedUser,
         garment_image: resolvedGarment,
         category: categoryMap[focusArea] || 'one-pieces',
+        mode: 'balanced',
+        garment_photo_type: 'auto',
+        num_samples: 1,
       },
       {
         headers: {
@@ -460,10 +491,13 @@ class VTONService {
       }
     );
 
-    if (res.data && res.data.image && res.data.image.url) {
+    // fal-ai/fashn/tryon/v1.5 returns { images: [{ url }] }. Keep the older
+    // { image: { url } } shape as a compatibility fallback.
+    const resultImageUrl = res.data?.images?.[0]?.url || res.data?.image?.url;
+    if (resultImageUrl) {
       job.status = 'COMPLETED';
       job.progress = 100;
-      job.resultImageUrl = res.data.image.url;
+      job.resultImageUrl = resultImageUrl;
       job.message = 'Virtual try-on completed with Fal.ai!';
       job.completedAt = new Date().toISOString();
     } else {
@@ -509,13 +543,8 @@ class VTONService {
     );
 
     const id = res.data.id;
-    let finished = false;
-    let pollCount = 0;
-    const maxPolls = 60;
-
-    while (!finished && pollCount < maxPolls) {
+    for (let attempt = 0; attempt < 72; attempt++) {
       await new Promise((res) => setTimeout(res, 2500));
-      pollCount++;
       const pollRes = await axios.get(`https://api.fashn.ai/v1/status/${id}`, {
         headers: {
           Authorization: `Bearer ${process.env.FASHN_API_KEY}`,
@@ -525,12 +554,14 @@ class VTONService {
 
       const data = pollRes.data;
       if (data.status === 'completed') {
-        finished = true;
+        const resultImageUrl = Array.isArray(data.output) ? data.output[0] : data.output;
+        if (!resultImageUrl) throw new Error('FASHN returned no output image');
         job.status = 'COMPLETED';
         job.progress = 100;
-        job.resultImageUrl = data.output[0];
+        job.resultImageUrl = resultImageUrl;
         job.message = 'Garment fitted with FASHN realism!';
         job.completedAt = new Date().toISOString();
+        return;
       } else if (data.status === 'failed') {
         throw new Error(data.error || 'FASHN virtual try-on failed');
       } else {
@@ -538,9 +569,7 @@ class VTONService {
       }
     }
 
-    if (!finished) {
-      throw new Error('FASHN virtual try-on timed out');
-    }
+    throw new Error('FASHN try-on timed out while waiting for the result');
   }
 
   /**
@@ -635,7 +664,7 @@ class VTONService {
       }
 
       // Return reachable URL (Upload to Cloudinary CDN for persistent delivery)
-      const hostUrl = process.env.PUBLIC_BACKEND_URL || 'http://192.168.1.12:3000';
+      const hostUrl = this.publicBackendUrl();
       let finalUrl = `${hostUrl}/uploads/${resultFileName}`;
       try {
         const cdnUrl = await cloudinaryService.uploadLocalFile(resultFilePath, 'tryon_results', `tryon_${job.id}`);
@@ -653,9 +682,11 @@ class VTONService {
       console.warn('[Smart Composite Warning] Fallback to direct target:', e.message);
       job.status = 'COMPLETED';
       job.progress = 100;
-      job.resultImageUrl = targetImageUrl;
+      // If even the local compositor cannot read an image, return the user's
+      // own photo rather than a random garment image as the result.
+      job.resultImageUrl = job.userImageUrl;
       job.completedAt = new Date().toISOString();
-      job.message = 'Transformation complete!';
+      job.message = 'AI service is busy right now. Your original photo is ready; please retry for the styled look.';
     }
   }
 }

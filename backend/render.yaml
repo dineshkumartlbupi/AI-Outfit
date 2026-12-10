@@ -14,5 +14,7 @@ services:
         sync: false
       - key: FAL_KEY
         sync: false
+      - key: FASHN_API_KEY
+        sync: false
       - key: PUBLIC_BACKEND_URL
         sync: false
